@@ -3,4 +3,5 @@ idf_component_register(SRCS "sd_card_iface.c"
                                  ".."
                     PRIV_REQUIRES esp_driver_sdmmc
                                   sdmmc
-                                  fatfs)
+                                  fatfs
+                                  file_manager)

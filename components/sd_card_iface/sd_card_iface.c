@@ -14,17 +14,15 @@
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 
 #include "sd_card_iface.h"
+#include "file_manager/include/file_manager.h"
 
 #define TAG "sd_card_iface"
-#define SD_MOUNT_PATH "/sdcard"
-#define FILE_MODE "a"
+#define FILE_MODE "w"
 
 #define QUEUE_MIN_ITEMS_TO_WRITE 5
 #define QUEUE_GPS_LENGTH 64
 
 #define GPS_CSV_ROW_MAX_LENGTH 256
-
-static char *s_gps_csv_log_path = SD_MOUNT_PATH "/00000000.csv";
 
 static SemaphoreHandle_t s_gps_queue_mtx;
 static QueueHandle_t s_gps_queue_active;
@@ -47,7 +45,14 @@ FILE *open_file(char *path)
 
 void write_gps_queue_to_file()
 {
-    FILE *f = open_file(s_gps_csv_log_path);
+    char gps_csv_log_path[CSV_PATH_SIZE];
+    if(!get_current_csv_file_full_path(gps_csv_log_path, CSV_PATH_SIZE))
+    {
+        ESP_LOGE(TAG, "Could not load file for writing");
+        return;
+    }
+
+    FILE *f = open_file(gps_csv_log_path);
 
     if (f == NULL)
     {
@@ -101,7 +106,7 @@ void task_sd_card(void *pvParameters)
         .max_files = 1,
     };
     sdmmc_card_t *out_card_ptr = &out_card;
-    ESP_ERROR_CHECK(esp_vfs_fat_sdmmc_mount(SD_MOUNT_PATH,
+    ESP_ERROR_CHECK(esp_vfs_fat_sdmmc_mount(get_sd_mount_path(),
                                             &host,
                                             &slot,
                                             &vfs_fat_mount_config,
@@ -140,7 +145,7 @@ void task_sd_card(void *pvParameters)
     vTaskDelete(NULL);
 }
 
-void enqueue_gps(char *data)
+void enqueue_gps_str_to_csv(char *data)
 {
     if (xSemaphoreTake(s_gps_queue_mtx, QUEUE_GPS_MUTEX_TIMEOUT) == pdTRUE)
     {
