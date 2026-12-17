@@ -17,7 +17,7 @@
 #include "file_manager/include/file_manager.h"
 
 #define TAG "sd_card_iface"
-#define FILE_MODE "w"
+#define FILE_MODE "a"
 
 #define QUEUE_MIN_ITEMS_TO_WRITE 5
 #define QUEUE_GPS_LENGTH 64

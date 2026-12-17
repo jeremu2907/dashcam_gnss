@@ -33,7 +33,6 @@ int split(const char delim,
 {
     size_t l = 0;
     size_t r = 0;
-    size_t len = 0;
 
     for (size_t i = 0; i < tokens_size; i++)
     {
@@ -54,13 +53,37 @@ int split(const char delim,
             }
         }
 
-        len = r - l + 1;
-
-        tokens[i] = calloc(len + 1, sizeof(char));
-        strncpy(tokens[i], string + l, len - 1);
+        size_t len = r - l;
+        strncpy(tokens[i], string + l, len);
+        tokens[i][len] = '\0';
 
         l = r + 1;
     }
 
     return 0;
+}
+
+bool init_string_array(char** string_array,
+                       const size_t string_array_size,
+                       const size_t max_string_size)
+{
+    for(size_t i = 0; i < string_array_size; i++)
+    {
+        string_array[i] = calloc(max_string_size, sizeof(char));
+        if(!string_array[i])
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void free_string_array(char** string_array,
+                       const size_t string_array_size)
+{
+    for(size_t i = 0; i < string_array_size; i++)
+    {
+        free(string_array[i]);
+    }
 }

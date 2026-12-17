@@ -15,7 +15,7 @@
 
 #define TAG "usb_gps"
 
-static QueueHandle_t gps_events;
+static QueueHandle_t s_gps_events;
 
 typedef enum
 {
@@ -39,7 +39,7 @@ typedef struct
 
 void post_gps_event(const gps_event_t *event)
 {
-    if (xQueueSend(gps_events, event, 0) != pdPASS)
+    if (xQueueSend(s_gps_events, event, 0) != pdPASS)
     {
         ESP_LOGW(TAG, "USB event queue is full");
     }
@@ -123,8 +123,8 @@ void task_usb_gps(void *pvParameters)
 {
     (void)pvParameters;
 
-    gps_events = xQueueCreate(10, sizeof(gps_event_t));
-    ESP_ERROR_CHECK(gps_events != NULL ? ESP_OK : ESP_ERR_NO_MEM);
+    s_gps_events = xQueueCreate(10, sizeof(gps_event_t));
+    ESP_ERROR_CHECK(s_gps_events != NULL ? ESP_OK : ESP_ERR_NO_MEM);
 
     const usb_host_config_t host_config = {
         .skip_phy_setup = false,
@@ -157,7 +157,7 @@ void task_usb_gps(void *pvParameters)
     for (;;)
     {
         gps_event_t event;
-        if (xQueueReceive(gps_events, &event, portMAX_DELAY) != pdTRUE)
+        if (xQueueReceive(s_gps_events, &event, portMAX_DELAY) != pdTRUE)
         {
             continue;
         }
