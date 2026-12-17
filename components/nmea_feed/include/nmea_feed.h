@@ -1,3 +1,8 @@
 #pragma once
+#include "gps_data.h"
 
-void task_nmea_feed(void* pvParameters);
+void push_nmea_to_queue(const char* nmea, size_t size);
+
+void task_parse_nmea(void* pvParameters);
+
+bool get_gps_data(GpsData* gps_data);
