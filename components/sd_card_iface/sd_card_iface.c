@@ -33,6 +33,13 @@ const int QUEUE_TIMEOUT = 1000 / portTICK_PERIOD_MS;
 
 FILE *open_file(char *path)
 {
+    uint64_t total_bytes,
+             free_bytes;
+    esp_vfs_fat_info(get_sd_mount_path(), &total_bytes, &free_bytes);
+    total_bytes /= 1e9;
+    free_bytes /= 1e9;
+    ESP_LOGI(TAG, "%lluGB free out of %lluGB", free_bytes, total_bytes);
+
     ESP_LOGI(TAG, "Opening file %s", path);
     FILE *f = fopen(path, FILE_MODE);
     if (f == NULL)
