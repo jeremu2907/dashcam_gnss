@@ -102,6 +102,8 @@ void task_sd_card(void *pvParameters)
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_1;
     host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
+    // Variable-length MJPEG chunks often start between sectors. Batch up to 32 KiB.
+    host.unaligned_multi_block_rw_max_chunk_size = 64;
     sd_pwr_ctrl_handle_t pwr_handle = NULL;
     ESP_ERROR_CHECK(sd_pwr_ctrl_new_on_chip_ldo(&ldo_config, &pwr_handle));
     host.pwr_ctrl_handle = pwr_handle;
@@ -110,7 +112,7 @@ void task_sd_card(void *pvParameters)
     ESP_LOGI(TAG, "Mounting VFS FAT SDMMC");
     sdmmc_card_t out_card = {0};
     esp_vfs_fat_mount_config_t vfs_fat_mount_config = {
-        .max_files = 1,
+        .max_files = 2, // CSV and video
     };
     sdmmc_card_t *out_card_ptr = &out_card;
     ESP_ERROR_CHECK(esp_vfs_fat_sdmmc_mount(get_sd_mount_path(),
@@ -121,6 +123,10 @@ void task_sd_card(void *pvParameters)
     ESP_LOGI(TAG, "Mounted VFS FAT SDMMC Successfully");
 
     sdmmc_card_print_info(stdout, out_card_ptr);
+    if (pvParameters)
+    {
+        xTaskNotifyGive((TaskHandle_t)pvParameters);
+    }
 
     while (true)
     {
@@ -137,10 +143,7 @@ void task_sd_card(void *pvParameters)
                 ESP_LOGE(TAG, "Could not give gps_queue_semphr in task_sd_card");
             }
 
-            if(!ready)
-            {
-                vTaskDelay(QUEUE_TIMEOUT);
-            }
+            vTaskDelay(QUEUE_TIMEOUT);
         }
         else
         {
