@@ -26,9 +26,15 @@ void app_main(void)
         ESP_LOGE("main", "Could not start SD card task");
         return;
     }
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    xTaskCreate(task_parse_nmea, "nmea", NMEA_STACK_SIZE, NULL, 1, NULL);
+    uint32_t mounted;
+    xTaskNotifyWait(0, UINT32_MAX, &mounted, portMAX_DELAY);
+    static bool sd_ready;
+    sd_ready = mounted != 0;
+    xTaskCreate(task_parse_nmea, "nmea", NMEA_STACK_SIZE, &sd_ready, 1, NULL);
     xTaskCreate(task_usb_gps, "usb_gps", USB_GPS_STACK_SIZE, NULL, 10, NULL);
-    xTaskCreate(task_file_manager, "file_manager", 4096, NULL, 1, NULL);
-    xTaskCreate(task_camera, "camera", CAMERA_STACK_SIZE, NULL, 4, NULL);
+    if (sd_ready)
+    {
+        xTaskCreate(task_file_manager, "file_manager", 4096, NULL, 1, NULL);
+    }
+    xTaskCreate(task_camera, "camera", CAMERA_STACK_SIZE, &sd_ready, 4, NULL);
 }

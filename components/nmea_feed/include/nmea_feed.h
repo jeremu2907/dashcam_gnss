@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include "gps_data.h"
 
 void push_nmea_to_queue(const char* nmea, size_t size);

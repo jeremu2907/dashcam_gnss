@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdatomic.h>
+#include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -14,8 +16,12 @@ typedef struct
 {
     QueueHandle_t available;
     QueueHandle_t frames;
+    QueueHandle_t stream;
+    atomic_bool stream_requested;
+    atomic_bool recording;
     void *discard;
     volatile uint32_t dropped;
 } capture_t;
 
 void record_video(capture_t *capture);
+esp_err_t stream_start(capture_t *capture);

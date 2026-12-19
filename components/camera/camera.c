@@ -44,13 +44,20 @@ static bool on_trans_finished(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t
 {
     capture_t *capture = user_data;
     BaseType_t woken = pdFALSE;
+    bool recording = atomic_load(&capture->recording);
     if (trans->buffer == capture->discard)
     {
         capture->dropped++;
     }
     else
     {
-        xQueueSendFromISR(capture->frames, &trans->buffer, &woken);
+        // Only divert a frame when the browser is ready for it.
+        bool sent = atomic_exchange(&capture->stream_requested, false) &&
+                    xQueueSendFromISR(capture->stream, &trans->buffer, &woken) == pdTRUE;
+        if (!sent)
+        {
+            xQueueSendFromISR(recording ? capture->frames : capture->available, &trans->buffer, &woken);
+        }
     }
     return woken == pdTRUE;
 }
@@ -131,12 +138,21 @@ void task_camera(void *pvParameters)
     ESP_ERROR_CHECK(esp_isp_new_processor(&isp_config, &isp_handle));
     ESP_ERROR_CHECK(esp_isp_enable(isp_handle));
 
+    bool serving = stream_start(&capture) == ESP_OK;
+
     // Start the sensor only once the ISP and DMA receiver are ready.
     ESP_ERROR_CHECK(esp_cam_ctlr_enable(handle));
     ESP_ERROR_CHECK(esp_cam_ctlr_start(handle));
     sensor_set_stream(&sensor, true);
 
-    record_video(&capture);
+    const bool sd_ready = *(const bool *)pvParameters;
+    if (sd_ready)
+    {
+        record_video(&capture);
+        ESP_LOGI(TAG, "Recording finished, CSI errors=0x%08" PRIx32, s_csi_error_flags);
+    }
+    // Keep the capture state alive for HTTP after the SD recording ends.
+    if (serving) vTaskSuspend(NULL);
 
     sensor_set_stream(&sensor, false);
     ESP_ERROR_CHECK(esp_cam_ctlr_stop(handle));

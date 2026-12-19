@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stddef.h>
+
 typedef struct gps_data
 {
     float utc,
@@ -12,8 +14,6 @@ typedef struct gps_data
         month,
         year;
 } GpsData;
-
-GpsData create_gps_data();
 
 void log_info_gps_data(const GpsData *g);
 

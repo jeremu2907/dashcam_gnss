@@ -83,10 +83,6 @@ void write_gps_queue_to_file()
 
 void task_sd_card(void *pvParameters)
 {
-    s_gps_queue_mtx = xSemaphoreCreateMutex();
-    s_gps_queue_active = xQueueCreate(QUEUE_GPS_LENGTH, sizeof(char *));
-    s_gps_queue_snapshot = xQueueCreate(QUEUE_GPS_LENGTH, sizeof(char *));
-
     ESP_LOGI(TAG, "Initializing SDMMC Host");
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4;
@@ -100,7 +96,7 @@ void task_sd_card(void *pvParameters)
         .ldo_chan_id = 4,
     };
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.slot = SDMMC_HOST_SLOT_1;
+    host.slot = SDMMC_HOST_SLOT_0; // Slot 1 connects to the onboard Wi-Fi chip.
     host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
     // Variable-length MJPEG chunks often start between sectors. Batch up to 32 KiB.
     host.unaligned_multi_block_rw_max_chunk_size = 64;
@@ -110,23 +106,28 @@ void task_sd_card(void *pvParameters)
     ESP_LOGI(TAG, "Initialized SDMMC Host Successfully");
 
     ESP_LOGI(TAG, "Mounting VFS FAT SDMMC");
-    sdmmc_card_t out_card = {0};
     esp_vfs_fat_mount_config_t vfs_fat_mount_config = {
         .max_files = 2, // CSV and video
     };
-    sdmmc_card_t *out_card_ptr = &out_card;
-    ESP_ERROR_CHECK(esp_vfs_fat_sdmmc_mount(get_sd_mount_path(),
-                                            &host,
-                                            &slot,
-                                            &vfs_fat_mount_config,
-                                            &out_card_ptr));
+    sdmmc_card_t *out_card_ptr = NULL;
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(get_sd_mount_path(), &host, &slot,
+                                           &vfs_fat_mount_config, &out_card_ptr);
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "SD mount failed (%s), starting live stream only", esp_err_to_name(err));
+        sd_pwr_ctrl_del_on_chip_ldo(pwr_handle);
+        xTaskNotify((TaskHandle_t)pvParameters, 0, eSetValueWithOverwrite);
+        vTaskDelete(NULL);
+        return;
+    }
+    s_gps_queue_mtx = xSemaphoreCreateMutex();
+    s_gps_queue_active = xQueueCreate(QUEUE_GPS_LENGTH, sizeof(char *));
+    s_gps_queue_snapshot = xQueueCreate(QUEUE_GPS_LENGTH, sizeof(char *));
+
     ESP_LOGI(TAG, "Mounted VFS FAT SDMMC Successfully");
 
     sdmmc_card_print_info(stdout, out_card_ptr);
-    if (pvParameters)
-    {
-        xTaskNotifyGive((TaskHandle_t)pvParameters);
-    }
+    xTaskNotify((TaskHandle_t)pvParameters, 1, eSetValueWithOverwrite);
 
     while (true)
     {

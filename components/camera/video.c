@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "file_manager.h"
 #include "video.h"
+#include "gps_overlay.h"
 #include "mp4.h"
 
 #define TAG "video"
@@ -125,12 +126,7 @@ void record_video(capture_t *capture)
         goto cleanup;
     }
 
-    // Discard frames queued while waiting for GPS and opening the file.
-    uint8_t *buffer;
-    while (xQueueReceive(capture->frames, &buffer, 0))
-    {
-        xQueueSend(capture->available, &buffer, 0);
-    }
+    atomic_store(&capture->recording, true);
     ESP_LOGI(TAG, "Recording %s at %dx%d H.264, target %d fps, %d bps",
              path, SENSOR_WIDTH, SENSOR_HEIGHT, SENSOR_FPS, BITRATE);
     const uint32_t initial_drops = capture->dropped;
@@ -147,6 +143,7 @@ void record_video(capture_t *capture)
             ESP_LOGE(TAG, "Frame limit or camera/SD timeout");
             break;
         }
+        gps_overlay(in.raw_data.buffer, SENSOR_WIDTH, SENSOR_HEIGHT);
         esp_h264_err_t ret = esp_h264_enc_process(encoder, &in, &out);
         xQueueSend(capture->available, &in.raw_data.buffer, 0);
         if (ret != ESP_H264_ERR_OK || !out.length)
@@ -164,6 +161,7 @@ void record_video(capture_t *capture)
         }
     }
 
+    atomic_store(&capture->recording, false);
     bool complete = esp_timer_get_time() >= end;
     ESP_LOGI(TAG, "Capture buffers exhausted for %" PRIu32 " frames during recording",
              capture->dropped - initial_drops);

@@ -4,4 +4,4 @@ idf_component_register(SRCS "nmea_feed.c"
                             "usb_gps.c"
                     INCLUDE_DIRS "include"
                                  ".."
-                    PRIV_REQUIRES espressif__usb)
+                    PRIV_REQUIRES esp_timer espressif__usb)

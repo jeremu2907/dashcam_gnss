@@ -1,226 +1,135 @@
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-
-#include "esp_log.h"
-
 #include "nmea_helper.h"
 
-#define NMEA_ID_SIZE 3
-#define NMEA_ID_IDX_BEGIN 3
-#define TAG "nmea_helper"
-#define MINUTES_PER_DEGREE 60.0
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
-bool is_nmea_rmc(const char *nmea)
+bool nmea_append(NmeaReader *reader, char byte)
 {
-    return strncmp(nmea + NMEA_ID_IDX_BEGIN, "RMC", NMEA_ID_SIZE) == 0;
+    if (byte == '$') reader->length = 0;
+    else if (!reader->length) return false;
+    else if (byte == '\r' || byte == '\n')
+    {
+        reader->line[reader->length] = '\0';
+        reader->length = 0;
+        return true;
+    }
+    if (reader->length == sizeof(reader->line) - 1 || !byte)
+    {
+        reader->length = 0;
+        return false;
+    }
+    reader->line[reader->length++] = byte;
+    return false;
 }
 
-bool is_nmea_gga(const char *nmea)
+static int digits(const char *s, int count)
 {
-    return strncmp(nmea + NMEA_ID_IDX_BEGIN, "GGA", NMEA_ID_SIZE) == 0;
+    int n = 0;
+    while (count--)
+    {
+        if (*s < '0' || *s > '9') return -1;
+        n = n * 10 + (*s++ - '0');
+    }
+    return n;
 }
 
-float parse_epoch_s(char *const token)
+static float decimal(const char *s)
 {
-    float epoch_s = 0.0f;
-
-    char *hh = calloc(3, sizeof(char));
-    strncpy(hh, token, 2);
-    epoch_s += strtof(hh, NULL) * 3600.0f;
-    free(hh);
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse utc hh");
-    }
-
-    char *mm = calloc(3, sizeof(char));
-    strncpy(mm, token + 2, 2);
-    epoch_s += strtof(mm, NULL) * 60.0f;
-    free(mm);
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse utc mm");
-    }
-
-    epoch_s += strtof(token + 4, NULL);
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse utc ss");
-    }
-
-    return epoch_s;
+    if (!*s || s[strspn(s, "0123456789.")]) return NAN;
+    char *end;
+    float n = strtof(s, &end);
+    return *end || !isfinite(n) ? NAN : n;
 }
 
-float parse_lat_deg(char *const token)
+static float coordinate(const char *value, const char *dir, bool latitude)
 {
-    float lat = 0.0f;
-
-    size_t lat_dd_len = 2;
-    char *lat_dd = calloc(lat_dd_len + 1, sizeof(char));
-    strncpy(lat_dd, token, lat_dd_len);
-    lat = strtof(lat_dd, NULL);
-    free(lat_dd);
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse lat_dd");
-    }
-    lat += strtof(token + lat_dd_len, NULL) / MINUTES_PER_DEGREE;
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse lat_m");
-    }
-
-    return lat;
+    size_t width = latitude ? 2 : 3;
+    int limit = latitude ? 90 : 180;
+    if (strlen(value) < width + 2 || strlen(dir) != 1) return NAN;
+    int degrees = digits(value, width);
+    float minutes = decimal(value + width);
+    if (degrees < 0 || degrees > limit || minutes >= 60 || (degrees == limit && minutes != 0)) return NAN;
+    float angle = degrees + minutes / 60.0f;
+    if (*dir == (latitude ? 'N' : 'E')) return angle;
+    if (*dir == (latitude ? 'S' : 'W')) return -angle;
+    return NAN;
 }
 
-float parse_lon_deg(char *const token)
+bool nmea_update(GpsFix *fix, char *line, int64_t now_us)
 {
-    float lon = 0.0f;
+    if (line[0] != '$' || strlen(line) < 10 || line[6] != ',') return false;
+    bool rmc = !memcmp(line + 3, "RMC", 3);
+    if (!rmc && memcmp(line + 3, "GGA", 3)) return false;
 
-    size_t lon_ddd_len = 3;
-    char *lon_ddd = calloc(lon_ddd_len + 1, sizeof(char));
-    strncpy(lon_ddd, token, lon_ddd_len);
-    lon = strtof(lon_ddd, NULL);
-    free(lon_ddd);
-    if (errno == ERANGE)
+    char *star = strchr(line, '*');
+    if (!star || strlen(star + 1) != 2 || strspn(star + 1, "0123456789ABCDEFabcdef") != 2) return false;
+    uint8_t sum = 0;
+    for (char *p = line + 1; p < star; p++) sum ^= *p;
+    if (sum != strtoul(star + 1, NULL, 16)) return false;
+    *star = '\0';
+
+    char *field[10];
+    size_t count = 0;
+    while (line && count < 10) field[count++] = strsep(&line, ",");
+    if (count < (rmc ? 10 : 7)) return false;
+    bool valid = rmc ? !strcmp(field[2], "A") :
+                 (field[6][0] >= '1' && field[6][0] <= '5' && !field[6][1]);
+    if (!valid)
     {
-        ESP_LOGE(TAG, "Could not parse lon_ddd");
-    }
-    lon += strtof(token + lon_ddd_len, NULL) / MINUTES_PER_DEGREE;
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse lon_m");
-    }
-
-    return lon;
-}
-
-float parse_lat_dir(char *const token)
-{
-    if (strlen(token) != 1)
-    {
-        ESP_LOGE(TAG, "Invalid direction strlen");
-    }
-    switch (token[0])
-    {
-    case 'N':
-        return 1.0;
-
-    case 'S':
-        return -1.0;
-
-    default:
-        return 0.0;
-        ESP_LOGE(TAG, "Invalid %s direction", token);
-    }
-}
-
-float parse_lon_dir(char *const token)
-{
-    if (strlen(token) != 1)
-    {
-        ESP_LOGE(TAG, "Invalid direction strlen");
-    }
-    switch (token[0])
-    {
-    case 'E':
-        return 1.0;
-
-    case 'W':
-        return -1.0;
-
-    default:
-        return 0.0;
-        ESP_LOGE(TAG, "Invalid %s direction", token);
-    }
-}
-
-float parse_float(char *const token, char *name)
-{
-    float val = strtof(token, NULL);
-    if (errno == ERANGE)
-    {
-        ESP_LOGE(TAG, "Could not parse %s", name);
+        *fix = (GpsFix){0};
+        return true;
     }
 
-    return val;
-}
+    if (strlen(field[1]) < 6) return false;
+    int h = digits(field[1], 2), m = digits(field[1] + 2, 2);
+    float s = decimal(field[1] + 4);
+    int lat = rmc ? 3 : 2;
+    float latitude = coordinate(field[lat], field[lat + 1], true);
+    float longitude = coordinate(field[lat + 2], field[lat + 3], false);
+    if (h < 0 || h > 23 || m < 0 || m > 59 || !(s < 60) ||
+        !isfinite(latitude) || !isfinite(longitude)) return false;
 
-void parse_ddmmyy(char *const token, short fields[3])
-{
-    size_t field_size = 3;
-
-    for(size_t i = 0; i < field_size; i++)
+    GpsData *g = &fix->data;
+    float utc = h * 3600 + m * 60 + s;
+    // GGA has no speed or date. Never carry them past midnight or across a dropout.
+    if (rmc || !fix->rmc_us || now_us - fix->rmc_us >= GPS_TIMEOUT_US || utc < g->utc)
     {
-        char *ff = calloc(field_size, sizeof(char));
-        strncpy(ff, token + 2 * i, field_size - 1);
-        fields[i] = strtof(ff, NULL);
-        free(ff);
-        if (errno == ERANGE)
+        *g = (GpsData){.speed = NAN, .heading = NAN};
+        fix->rmc_us = 0;
+    }
+    g->utc = utc;
+    g->lat = latitude;
+    g->lon = longitude;
+    fix->position_us = now_us;
+    if (rmc)
+    {
+        fix->rmc_us = now_us;
+        g->speed = decimal(field[7]);
+        g->heading = decimal(field[8]);
+        const char *date = field[9];
+        if (strlen(date) == 6 && strspn(date, "0123456789") == 6)
         {
-            ESP_LOGE(TAG, "Could not parse yymmdd");
+            int day = digits(date, 2), month = digits(date + 2, 2);
+            if (day >= 1 && day <= 31 && month >= 1 && month <= 12)
+            {
+                g->day = day;
+                g->month = month;
+                g->year = digits(date + 4, 2);
+            }
         }
     }
+    return true;
 }
 
-void parse_gga(char *const *tokens, size_t size, GpsData *gps_data)
+bool nmea_current(const GpsFix *fix, int64_t now_us, GpsData *data)
 {
-    if (size < 6)
+    if (!fix->position_us || now_us - fix->position_us >= GPS_TIMEOUT_US) return false;
+    *data = fix->data;
+    if (!fix->rmc_us || now_us - fix->rmc_us >= GPS_TIMEOUT_US)
     {
-        ESP_LOGE(TAG, "Invalid number of gga tokens");
-        return;
+        data->speed = data->heading = NAN;
+        data->day = data->month = data->year = 0;
     }
-
-    size_t utc_idx = 1;
-    gps_data->utc = parse_epoch_s(tokens[utc_idx]);
-
-    size_t lat_idx = 2;
-    gps_data->lat = parse_lat_deg(tokens[lat_idx]);
-
-    size_t lat_dir_idx = 3;
-    gps_data->lat *= parse_lat_dir(tokens[lat_dir_idx]);
-
-    size_t lon_idx = 4;
-    gps_data->lon = parse_lon_deg(tokens[lon_idx]);
-
-    size_t lon_dir_idx = 5;
-    gps_data->lon *= parse_lon_dir(tokens[lon_dir_idx]);
-}
-
-void parse_rmc(char *const *tokens, size_t size, GpsData *gps_data)
-{
-    if (size < 10)
-    {
-        ESP_LOGE(TAG, "Invalid number of rmc tokens");
-        return;
-    }
-
-    size_t utc_idx = 1;
-    gps_data->utc = parse_epoch_s(tokens[utc_idx]);
-
-    size_t lat_idx = 3;
-    gps_data->lat = parse_lat_deg(tokens[lat_idx]);
-
-    size_t lat_dir_idx = 4;
-    gps_data->lat *= parse_lat_dir(tokens[lat_dir_idx]);
-
-    size_t lon_idx = 5;
-    gps_data->lon = parse_lon_deg(tokens[lon_idx]);
-
-    size_t lon_dir_idx = 6;
-    gps_data->lon *= parse_lon_dir(tokens[lon_dir_idx]);
-
-    size_t speed_idx = 7;
-    gps_data->speed = parse_float(tokens[speed_idx], "speed");
-
-    size_t heading_idx = 8;
-    gps_data->heading = parse_float(tokens[heading_idx], "heading");
-
-    size_t ddmmyy_idx = 9;
-    short ddmmyy[3] = {0};
-    parse_ddmmyy(tokens[ddmmyy_idx], ddmmyy);
-    gps_data->day = ddmmyy[0];
-    gps_data->month = ddmmyy[1];
-    gps_data->year = ddmmyy[2];
+    return true;
 }
