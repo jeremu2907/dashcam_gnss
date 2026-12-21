@@ -8,6 +8,11 @@
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 
+// Change this passphrase and reflash to update the dashcam hotspot.
+#define DASHCAM_WIFI_PASSWORD "saminamina"
+_Static_assert(sizeof(DASHCAM_WIFI_PASSWORD) >= 9 && sizeof(DASHCAM_WIFI_PASSWORD) <= 64,
+               "WPA2 passphrase must be 8 to 63 bytes");
+
 #define TAG "stream"
 #define WIDTH 640
 #define HEIGHT 480
@@ -26,7 +31,8 @@ static esp_err_t start_wifi(void)
     wifi_config_t cfg = {
         .ap = {
             .ssid = "GNSS-Dashcam",
-            .authmode = WIFI_AUTH_OPEN,
+            .password = DASHCAM_WIFI_PASSWORD,
+            .authmode = WIFI_AUTH_WPA2_PSK,
             .channel = 6,
             .max_connection = 4,
         },

@@ -23,12 +23,13 @@ static bool sentence(const char *input)
 int main(void)
 {
     static const char *const directions[] = {
-        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
+        "N", "NE", "E", "SE", "S", "SW", "W", "NW"
     };
-    for (int i = 0; i < 16; i++) assert(!strcmp(compass(i * 22.5f), directions[i]));
-    assert(!strcmp(compass(11.25f), "NNE"));
-    assert(!strcmp(compass(348.75f), "N"));
+    for (int i = 0; i < 8; i++) assert(!strcmp(compass(i * 45.0f), directions[i]));
+    assert(!strcmp(compass(22.5f), "NE"));
+    assert(!strcmp(compass(112.5f), "SE"));
+    assert(!strcmp(compass(337.49f), "NW"));
+    assert(!strcmp(compass(337.5f), "N"));
     assert(!strcmp(compass(360), "N"));
 
     GpsData gps;
@@ -48,7 +49,7 @@ int main(void)
     static uint8_t frame[W * H * 3 / 2], expected[sizeof(frame)];
     gps_overlay(frame, W, H);
     draw_line(expected, W, 16, 884, " 36 MPH ");
-    draw_line(expected, W, 16, 920, "029@ NNE");
+    draw_line(expected, W, 16, 920, "029@ NE ");
     draw_line(expected, W, 720, 884, " 30.29030N   97.72229W ");
     draw_line(expected, W, 720, 920, "2026-05-28 16:53:33 UTC");
     assert(!memcmp(expected, frame, sizeof(frame)));

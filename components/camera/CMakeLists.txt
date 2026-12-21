@@ -2,6 +2,7 @@ idf_component_register(SRCS "camera.c"
                             "video.c"
                             "gps_overlay.c"
                             "mp4.c"
+                            "clip_storage.c"
                             "stream.c"
                             "sensor_init.c"
                     INCLUDE_DIRS "include"
@@ -17,6 +18,7 @@ idf_component_register(SRCS "camera.c"
                                   nvs_flash
                                   esp_h264
                                   esp_timer
+                                  fatfs
                                   file_manager
                                   nmea_feed
                                   esp_cam_sensor)

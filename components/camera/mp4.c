@@ -1,15 +1,33 @@
 #include "mp4.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#define INDEX_START 512U
 #define KEYFRAME (1u << 31)
 #define START_CODE "\0\0\0\1"
 static const uint8_t ftyp[] = {
     0,0,0,32, 'f','t','y','p', 'i','s','o','m', 0,0,2,0,
     'i','s','o','m', 'i','s','o','2', 'a','v','c','1', 'm','p','4','1'
 };
+
+// New clips have our marker in the leading free box. Recognize older
+// recordings by their exact brands, media box and first H.264 IDR slice.
+bool mp4_is_recording(const char *path)
+{
+    uint8_t header[sizeof(ftyp) + 13];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t n = read(fd, header, sizeof(header));
+    close(fd);
+    if (n != sizeof(header) || memcmp(header, ftyp, sizeof(ftyp))) return false;
+    if (!memcmp(header + sizeof(ftyp) + 4, "freeGNSS1", 9)) return true;
+    return !memcmp(header + sizeof(ftyp) + 4, "mdat", 4) &&
+           (header[sizeof(ftyp) + 12] & 31) == 5;
+}
 
 static void put32(uint8_t *dst, uint32_t n)
 {
@@ -19,23 +37,50 @@ static void put32(uint8_t *dst, uint32_t n)
     dst[3] = n;
 }
 
-static bool write_all(int fd, const uint8_t *data, size_t size)
+static bool write_all(mp4_t *m, const uint8_t *data, size_t size)
 {
+    bool retried = false;
     while (size)
     {
-        ssize_t n = write(fd, data, size);
-        if (n <= 0) return false;
+        ssize_t n = write(m->fd, data, size);
+        if (n <= 0)
+        {
+            int error = n == 0 ? EIO : errno;
+            if (error == EINTR) continue;
+            // Resume at the first unwritten byte. Replaying mp4_frame would
+            // duplicate a partial write and parse a length-prefixed NAL twice.
+            if (error == ENOSPC && !retried && m->reclaim && m->reclaim(m->ctx))
+            {
+                retried = true;
+                continue;
+            }
+            errno = error;
+            return false;
+        }
         data += n;
         size -= n;
     }
     return true;
 }
 
-bool mp4_begin(mp4_t *m, int fd, uint32_t *samples, uint32_t capacity)
+bool mp4_begin(mp4_t *m, int fd, uint32_t *samples, uint32_t capacity,
+               bool (*reclaim)(void *), void *ctx)
 {
-    *m = (mp4_t){.fd = fd, .samples = samples, .capacity = capacity};
-    const uint8_t mdat[] = {0,0,0,0, 'm','d','a','t'};
-    return samples && write_all(fd, ftyp, sizeof(ftyp)) && write_all(fd, mdat, sizeof(mdat));
+    *m = (mp4_t){.fd = fd, .samples = samples, .capacity = capacity, .reclaim = reclaim, .ctx = ctx};
+    if (!samples || !capacity || capacity > (UINT32_MAX - 4096) / 16) return false;
+    // [ftyp][free][index A][index B][mdat to EOF]. The size of the leading
+    // free box selects which complete index a player sees.
+    m->slot_size = (1024 + 8 * capacity + 511) & ~511U;
+    m->media_offset = INDEX_START + 2 * m->slot_size;
+    uint8_t *header = calloc(1, m->media_offset + 8);
+    if (!header) return false;
+    memcpy(header, ftyp, sizeof(ftyp));
+    put32(header + sizeof(ftyp), m->media_offset - sizeof(ftyp));
+    memcpy(header + sizeof(ftyp) + 4, "freeGNSS1", 9);
+    memcpy(header + m->media_offset + 4, "mdat", 4);
+    bool ok = write_all(m, header, m->media_offset + 8);
+    free(header);
+    return ok;
 }
 
 // ESP H.264 emits SPS + PPS + one IDR slice, or a single P slice.
@@ -57,7 +102,10 @@ static bool parameter(uint8_t **packet, uint32_t *size, uint8_t type, uint8_t *d
 
 bool mp4_frame(mp4_t *m, uint8_t *packet, uint32_t size)
 {
-    if (m->count >= m->capacity || size < 5) return false;
+    // Validation failures must be distinguishable from a full or failing card.
+    if (m->count >= m->capacity) { errno = EOVERFLOW; return false; }
+    errno = EINVAL;
+    if (size < 5) return false;
     if ((packet[4] & 31) == 7 &&
         (!parameter(&packet, &size, 7, m->sps, &m->sps_len) ||
          !parameter(&packet, &size, 8, m->pps, &m->pps_len))) return false;
@@ -66,14 +114,15 @@ bool mp4_frame(mp4_t *m, uint8_t *packet, uint32_t size)
     if (type != 5 && (type != 1 || !m->count)) return false;
     if (size >= KEYFRAME || size > UINT32_MAX - 8 - m->bytes) return false;
 
+    errno = 0;
     put32(packet, size - 4);
-    if (!write_all(m->fd, packet, size)) return false;
+    if (!write_all(m, packet, size)) return false;
     m->samples[m->count++] = size | (type == 5 ? KEYFRAME : 0);
     m->bytes += size;
     return true;
 }
 
-// Build the metadata once, after the actual sample count is known.
+// Build a complete index for the frames written so far.
 typedef struct
 {
     uint8_t *data;
@@ -171,7 +220,7 @@ static void sample_table(boxes_t *b, const mp4_t *m, uint16_t width, uint16_t he
     uint32_t stco = box(b, "stco");
     number(b, 0);
     number(b, 1);
-    number(b, sizeof(ftyp) + 8);
+    number(b, m->media_offset + 8);
     end_box(b, stco);
     uint32_t stsz = box(b, "stsz");
     number(b, 0);
@@ -193,7 +242,7 @@ static void sample_table(boxes_t *b, const mp4_t *m, uint16_t width, uint16_t he
     end_box(b, stbl);
 }
 
-uint32_t mp4_finish(mp4_t *m, uint16_t width, uint16_t height, uint32_t seconds)
+uint32_t mp4_save(mp4_t *m, uint16_t width, uint16_t height, uint32_t seconds)
 {
     if (!m->count || !seconds || m->count > UINT32_MAX / seconds ||
         m->count > (UINT32_MAX - 1024) / 8) return 0;
@@ -258,12 +307,21 @@ uint32_t mp4_finish(mp4_t *m, uint16_t width, uint16_t height, uint32_t seconds)
     end_box(&b, trak);
     end_box(&b, moov);
 
-    uint8_t mdat_size[4];
-    put32(mdat_size, 8 + m->bytes);
-    uint64_t size = sizeof(ftyp) + 8ULL + m->bytes + b.pos;
-    bool ok = !b.failed && size <= UINT32_MAX && write_all(m->fd, b.data, b.pos) &&
+    // Publish only after both the media and the inactive index are on disk.
+    // A trailing free box skips all remaining space up to mdat.
+    uint32_t offset = INDEX_START + (m->second_slot ? m->slot_size : 0);
+    number(&b, m->media_offset - offset - b.pos);
+    append(&b, "free", 4);
+    uint8_t selector[4];
+    put32(selector, offset - sizeof(ftyp));
+    uint64_t size = m->media_offset + 8ULL + m->bytes;
+    bool ok = !b.failed && b.pos <= m->slot_size && size <= UINT32_MAX &&
+              lseek(m->fd, offset, SEEK_SET) == offset && write_all(m, b.data, b.pos) &&
+              fsync(m->fd) == 0 &&
               lseek(m->fd, sizeof(ftyp), SEEK_SET) == sizeof(ftyp) &&
-              write_all(m->fd, mdat_size, 4);
+              write_all(m, selector, sizeof(selector)) && fsync(m->fd) == 0 &&
+              lseek(m->fd, (off_t)size, SEEK_SET) == (off_t)size;
     free(b.data);
+    if (ok) m->second_slot = !m->second_slot;
     return ok ? (uint32_t)size : 0;
 }

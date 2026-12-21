@@ -107,7 +107,7 @@ void task_sd_card(void *pvParameters)
 
     ESP_LOGI(TAG, "Mounting VFS FAT SDMMC");
     esp_vfs_fat_mount_config_t vfs_fat_mount_config = {
-        .max_files = 2, // CSV and video
+        .max_files = 4, // CSV, video, directory and oldest-clip check
     };
     sdmmc_card_t *out_card_ptr = NULL;
     esp_err_t err = esp_vfs_fat_sdmmc_mount(get_sd_mount_path(), &host, &slot,

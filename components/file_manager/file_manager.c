@@ -39,9 +39,16 @@ bool get_current_csv_file_full_path(char *path, size_t path_size)
     return get_current_path(path, path_size, CSV_EXTENSION);
 }
 
-bool get_current_video_file_full_path(char *path, size_t path_size)
+bool make_video_path(char *path, size_t path_size, uint32_t number)
 {
-    return get_current_path(path, path_size, VIDEO_EXTENSION);
+    char stamp[DEFAULT_PREFIX_LEN] = "";
+    portENTER_CRITICAL(&s_prefix_lock);
+    if (s_gps_data_init) memcpy(stamp, s_prefix, sizeof(stamp));
+    portEXIT_CRITICAL(&s_prefix_lock);
+    if (stamp[0]) stamp[0] = '_';
+    int n = snprintf(path, path_size, SD_MOUNT_PATH "/DC%08lu%s" VIDEO_EXTENSION,
+                     (unsigned long)number, stamp);
+    return n > 0 && (size_t)n < path_size;
 }
 
 void set_current_file_prefix(char *prefix)

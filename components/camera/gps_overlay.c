@@ -61,10 +61,9 @@ static void draw_line(uint8_t *frame, int width, int x, int y, const char *text)
 static const char *compass(float heading)
 {
     static const char *const points[] = {
-        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
+        "N", "NE", "E", "SE", "S", "SW", "W", "NW"
     };
-    return points[(int)((heading + 11.25f) / 22.5f) % 16];
+    return points[(int)((heading + 22.5f) / 45.0f) % 8];
 }
 
 void gps_overlay(uint8_t *frame, int width, int height)
@@ -87,7 +86,7 @@ void gps_overlay(uint8_t *frame, int width, int height)
     if (gps.heading >= 0 && gps.heading <= 360)
         snprintf(line, sizeof(line), "%03d@ %-3s", (int)(gps.heading + 0.5f) % 360, compass(gps.heading));
     else
-        strcpy(line, "---@ ---");
+        strcpy(line, "---@ -- ");
     draw_line(frame, width, MARGIN, bottom, line);
 
     int right = width - MARGIN - 23 * CELL - 8;
