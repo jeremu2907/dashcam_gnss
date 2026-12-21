@@ -1,6 +1,5 @@
 #include <errno.h>
 #include <inttypes.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -11,8 +10,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "camera.h"
 #include "clip_storage.h"
-#include "file_manager.h"
 #include "video.h"
 #include "gps_overlay.h"
 #include "mp4.h"
@@ -20,6 +19,7 @@
 #define TAG "video"
 #define BITRATE 14000000
 #define MAX_FRAMES ((SENSOR_FPS + 2) * RECORDING_SECONDS)
+#define INDEX_INTERVAL_SECONDS 10
 #define PACKETS 8
 #define PACKET_SIZE (768 * 1024)
 
@@ -66,29 +66,32 @@ static bool finish_clip(clip_t *clip, int64_t end_us)
     return true;
 }
 
+static bool start_clip(clip_t *clip, uint32_t *samples, int64_t now)
+{
+    if (!finish_clip(clip, now)) return false;
+
+    int fd = clip_open(&clip->sd);
+    if (fd < 0)
+    {
+        ESP_LOGE(TAG, "Could not create %s, errno=%d", clip->sd.path, errno);
+        return false;
+    }
+    if (!mp4_begin(&clip->mp4, fd, samples, MAX_FRAMES, clip_reclaim, &clip->sd))
+    {
+        ESP_LOGE(TAG, "Could not start %s, errno=%d", clip->sd.path, errno);
+        close(fd);
+        clip->mp4.fd = -1;
+        return false;
+    }
+    clip->start_us = now;
+    clip->next_save = 1; // Publish the first playable index after one second.
+    ESP_LOGI(TAG, "Recording %s", clip->sd.path);
+    return true;
+}
+
 static bool write_packet(clip_t *clip, uint32_t *samples, const packet_t *packet)
 {
-    if (packet->first)
-    {
-        if (!finish_clip(clip, packet->time_us)) return false;
-        clip->start_us = packet->time_us;
-        clip->next_save = 1;
-        int fd = clip_open(&clip->sd);
-        if (fd < 0)
-        {
-            ESP_LOGE(TAG, "Could not create %s, errno=%d", clip->sd.path, errno);
-            return false;
-        }
-        if (!mp4_begin(&clip->mp4, fd, samples, MAX_FRAMES, clip_reclaim, &clip->sd))
-        {
-            ESP_LOGE(TAG, "Could not start %s, errno=%d", clip->sd.path, errno);
-            close(fd);
-            clip->mp4.fd = -1;
-            return false;
-        }
-        ESP_LOGI(TAG, "Recording %s", clip->sd.path);
-    }
-
+    if (packet->first && !start_clip(clip, samples, packet->time_us)) return false;
     if (!clip_reserve(&clip->sd, packet->size))
     {
         ESP_LOGW(TAG, "SD card nearly full, saving the last clip");
@@ -102,36 +105,99 @@ static bool write_packet(clip_t *clip, uint32_t *samples, const packet_t *packet
         return false;
     }
     uint32_t seconds = (packet->time_us - clip->start_us) / 1000000;
-    if (seconds >= clip->next_save)
+    if (seconds < clip->next_save) return true;
+    if (!mp4_save(&clip->mp4, SENSOR_WIDTH, SENSOR_HEIGHT, seconds))
     {
-        if (!mp4_save(&clip->mp4, SENSOR_WIDTH, SENSOR_HEIGHT, seconds))
-        {
-            ESP_LOGE(TAG, "Could not save index for %s, errno=%d", clip->sd.path, errno);
-            return false;
-        }
-        clip->next_save = (seconds / 10 + 1) * 10;
+        ESP_LOGE(TAG, "Could not save index for %s, errno=%d", clip->sd.path, errno);
+        return false;
     }
+    clip->next_save = (seconds / INDEX_INTERVAL_SECONDS + 1) * INDEX_INTERVAL_SECONDS;
     return true;
 }
 
-// Only the writer touches the SD card. Capture can queue the next clip while
-// the previous file's index is written and synced.
+// Capture can be running before the SD card accepts the first frame.
+static atomic_bool s_recording;
+
+bool camera_is_recording(void)
+{
+    return atomic_load(&s_recording);
+}
+
+// The writer owns the MP4 file. Capture can queue the next clip during fsync.
 static void write_video(void *arg)
 {
     writer_t *w = arg;
     clip_t clip = {.mp4.fd = -1};
     packet_t packet = {0};
+    // A NULL buffer tells capture to stop. Drain queued packets until it acknowledges.
     bool ok = true;
     while (xQueueReceive(w->ready, &packet, portMAX_DELAY) && packet.data)
     {
-        if (ok) ok = write_packet(&clip, w->samples, &packet);
+        if (ok)
+        {
+            ok = write_packet(&clip, w->samples, &packet);
+            if (packet.first || !ok) atomic_store(&s_recording, ok);
+        }
         uint8_t *data = ok ? packet.data : NULL;
         xQueueSend(w->free, &data, portMAX_DELAY);
     }
+    atomic_store(&s_recording, false);
     if (ok) finish_clip(&clip, packet.time_us);
     else if (clip.mp4.fd >= 0) close(clip.mp4.fd);
     xSemaphoreGive(w->done);
     vTaskDelete(NULL);
+}
+
+static void encode_frames(capture_t *capture, writer_t *writer, esp_h264_enc_handle_t encoder,
+                          esp_h264_enc_param_hw_handle_t params)
+{
+    atomic_store(&capture->recording, true);
+    ESP_LOGI(TAG, "Continuous H.264 recording at %dx%d, %d seconds per clip",
+             SENSOR_WIDTH, SENSOR_HEIGHT, RECORDING_SECONDS);
+    int64_t start = 0;
+    uint32_t encoded = 0, next_log = 10;
+    while (true)
+    {
+        esp_h264_enc_in_frame_t in = {.raw_data.len = BUFFER_SIZE};
+        esp_h264_enc_out_frame_t out = {.raw_data.len = PACKET_SIZE};
+        if (!xQueueReceive(writer->free, &out.raw_data.buffer, portMAX_DELAY) ||
+            !out.raw_data.buffer || !xQueueReceive(capture->frames, &in.raw_data.buffer, portMAX_DELAY))
+        {
+            ESP_LOGE(TAG, "SD writer stopped");
+            break;
+        }
+        int64_t now = esp_timer_get_time();
+        if (encoded >= MAX_FRAMES || now - start >= RECORDING_SECONDS * 1000000LL)
+        {
+            encoded = 0;
+            next_log = 10;
+        }
+        // Each MP4 must start with fresh SPS/PPS and an independently decodable IDR.
+        bool first = encoded == 0;
+        if (first) start = now;
+        gps_overlay(in.raw_data.buffer, SENSOR_WIDTH, SENSOR_HEIGHT);
+        esp_h264_err_t ret = first ? esp_h264_enc_force_idr(&params->base) : ESP_H264_ERR_OK;
+        if (ret == ESP_H264_ERR_OK) ret = esp_h264_enc_process(encoder, &in, &out);
+        xQueueSend(capture->available, &in.raw_data.buffer, 0);
+        if (ret != ESP_H264_ERR_OK || !out.length || (first && out.frame_type != ESP_H264_FRAME_TYPE_IDR))
+        {
+            // The encoder resets to an IDR after an error. Retry on the next frame.
+            ESP_LOGE(TAG, "H.264 encode failed (%d)", ret);
+            xQueueSend(writer->free, &out.raw_data.buffer, portMAX_DELAY);
+            continue;
+        }
+        packet_t packet = {.data = out.raw_data.buffer, .size = out.length, .time_us = now, .first = first};
+        xQueueSend(writer->ready, &packet, portMAX_DELAY);
+        encoded++;
+        int64_t elapsed = now - start;
+        if (elapsed >= next_log * 1000000LL)
+        {
+            ESP_LOGI(TAG, "%" PRIu32 " frames, %.2f fps", encoded, encoded * 1e6 / elapsed);
+            next_log += 30;
+        }
+    }
+
+    atomic_store(&capture->recording, false);
 }
 
 void record_video(capture_t *capture)
@@ -172,53 +238,7 @@ void record_video(capture_t *capture)
         goto cleanup;
     }
 
-    atomic_store(&capture->recording, true);
-    ESP_LOGI(TAG, "Continuous H.264 recording at %dx%d, %d seconds per clip",
-             SENSOR_WIDTH, SENSOR_HEIGHT, RECORDING_SECONDS);
-    int64_t start = 0;
-    uint32_t encoded = 0, next_log = 10;
-    while (true)
-    {
-        esp_h264_enc_in_frame_t in = {.raw_data.len = BUFFER_SIZE};
-        esp_h264_enc_out_frame_t out = {.raw_data.len = PACKET_SIZE};
-        if (!xQueueReceive(writer.free, &out.raw_data.buffer, portMAX_DELAY) ||
-            !out.raw_data.buffer || !xQueueReceive(capture->frames, &in.raw_data.buffer, portMAX_DELAY))
-        {
-            ESP_LOGE(TAG, "SD writer stopped");
-            break;
-        }
-        int64_t now = esp_timer_get_time();
-        if (encoded >= MAX_FRAMES || now - start >= RECORDING_SECONDS * 1000000LL)
-        {
-            encoded = 0;
-            next_log = 10;
-        }
-        // Each MP4 must start with fresh SPS/PPS and an independently decodable IDR.
-        bool first = encoded == 0;
-        if (first) start = now;
-        gps_overlay(in.raw_data.buffer, SENSOR_WIDTH, SENSOR_HEIGHT);
-        esp_h264_err_t ret = first ? esp_h264_enc_force_idr(&params->base) : ESP_H264_ERR_OK;
-        if (ret == ESP_H264_ERR_OK) ret = esp_h264_enc_process(encoder, &in, &out);
-        xQueueSend(capture->available, &in.raw_data.buffer, 0);
-        if (ret != ESP_H264_ERR_OK || !out.length || (first && out.frame_type != ESP_H264_FRAME_TYPE_IDR))
-        {
-            // The encoder resets to an IDR after an error. Retry on the next frame.
-            ESP_LOGE(TAG, "H.264 encode failed (%d)", ret);
-            xQueueSend(writer.free, &out.raw_data.buffer, portMAX_DELAY);
-            continue;
-        }
-        packet_t packet = {.data = out.raw_data.buffer, .size = out.length, .time_us = now, .first = first};
-        xQueueSend(writer.ready, &packet, portMAX_DELAY);
-        encoded++;
-        int64_t elapsed = now - start;
-        if (elapsed >= next_log * 1000000LL)
-        {
-            ESP_LOGI(TAG, "%" PRIu32 " frames, %.2f fps", encoded, encoded * 1e6 / elapsed);
-            next_log += 30;
-        }
-    }
-
-    atomic_store(&capture->recording, false);
+    encode_frames(capture, &writer, encoder, params);
     packet_t stop = {.time_us = esp_timer_get_time()};
     xQueueSend(writer.ready, &stop, portMAX_DELAY);
     xSemaphoreTake(writer.done, portMAX_DELAY);

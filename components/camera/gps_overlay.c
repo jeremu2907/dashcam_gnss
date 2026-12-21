@@ -1,12 +1,12 @@
 #include "gps_overlay.h"
+#include "dashcam_text.h"
 #include "nmea_feed.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-// Five bits per row. Each dot covers 4x4 sensor pixels, about 2x2 in the browser.
-static const uint8_t glyphs['X' + 1][7] = {
+const uint8_t dashcam_font[128][7] = {
     ['0'] = {14,17,19,21,25,17,14}, ['1'] = {4,12,4,4,4,4,14},
     ['2'] = {14,17,1,2,4,8,31},     ['3'] = {30,1,1,14,1,1,30},
     ['4'] = {2,6,10,18,31,2,2},     ['5'] = {31,16,16,30,1,1,30},
@@ -21,7 +21,13 @@ static const uint8_t glyphs['X' + 1][7] = {
     ['U'] = {17,17,17,17,17,17,14}, ['W'] = {17,17,17,21,21,27,17},
     ['X'] = {17,17,10,4,10,17,17},  ['-'] = {0,0,0,31,0,0,0},
     [':'] = {0,4,4,0,4,4,0},        ['.'] = {0,0,0,0,0,6,6},
-    ['@'] = {6,9,9,6,0,0,0}, // degree symbol
+    ['@'] = {6,9,9,6,0,0,0},
+    ['c'] = {0,0,14,16,16,16,14},   ['d'] = {1,1,15,17,17,17,15},
+    ['e'] = {0,0,14,17,31,16,14},   ['g'] = {0,0,15,17,15,1,14},
+    ['i'] = {4,0,12,4,4,4,14},      ['n'] = {0,0,30,17,17,17,17},
+    ['o'] = {0,0,14,17,17,17,14},   ['p'] = {0,0,30,17,30,16,16},
+    ['r'] = {0,0,22,25,16,16,16},   ['s'] = {0,0,15,16,14,1,30},
+    ['t'] = {8,8,30,8,8,9,6},
 };
 
 enum { CELL = 24, LINE = 36, MARGIN = 16 };
@@ -45,8 +51,8 @@ static void draw_line(uint8_t *frame, int width, int x, int y, const char *text)
             for (int i = 0; text[i]; i++)
             {
                 unsigned char ch = text[i];
-                if (ch >= sizeof(glyphs) / sizeof(glyphs[0])) continue;
-                int bits = glyphs[ch][r - 1];
+                if (ch >= sizeof(dashcam_font) / sizeof(dashcam_font[0])) continue;
+                int bits = dashcam_font[ch][r - 1];
                 uint8_t *p = row + 9 + i * CELL * 3 / 2;
                 for (int bit = 16; bit; bit >>= 1, p += 6)
                 {
@@ -66,6 +72,14 @@ static const char *compass(float heading)
     return points[(int)((heading + 22.5f) / 45.0f) % 8];
 }
 
+void format_heading(char text[8], float heading)
+{
+    if (heading >= 0 && heading <= 360)
+        snprintf(text, 8, "%03u@ %s", (unsigned)(heading + 0.5f) % 360, compass(heading));
+    else
+        text[0] = 0;
+}
+
 void gps_overlay(uint8_t *frame, int width, int height)
 {
     GpsData gps;
@@ -77,16 +91,16 @@ void gps_overlay(uint8_t *frame, int width, int height)
     }
 
     char line[40];
-    if (gps.speed >= 0 && gps.speed * 1.15077945f < 999.5f)
-        snprintf(line, sizeof(line), "%3d MPH ", (int)(gps.speed * 1.15077945f + 0.5f));
+    float mph = gps.speed * 1.15077945f;
+    if (mph >= 0 && mph < 999.5f)
+        snprintf(line, sizeof(line), "%3d MPH ", (int)(mph + 0.5f));
     else
         strcpy(line, " -- MPH ");
     draw_line(frame, width, MARGIN, bottom - LINE, line);
 
-    if (gps.heading >= 0 && gps.heading <= 360)
-        snprintf(line, sizeof(line), "%03d@ %-3s", (int)(gps.heading + 0.5f) % 360, compass(gps.heading));
-    else
-        strcpy(line, "---@ -- ");
+    char heading[8];
+    format_heading(heading, gps.heading);
+    snprintf(line, sizeof(line), "%-8s", heading[0] ? heading : "---@ --");
     draw_line(frame, width, MARGIN, bottom, line);
 
     int right = width - MARGIN - 23 * CELL - 8;

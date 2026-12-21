@@ -1,14 +1,16 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "gps_data.h"
 
 #define GPS_TIMEOUT_US 3000000
+#define NMEA_LINE_SIZE 128
 
 typedef struct
 {
-    char line[128];
+    char line[NMEA_LINE_SIZE];
     size_t length;
 } NmeaReader;
 

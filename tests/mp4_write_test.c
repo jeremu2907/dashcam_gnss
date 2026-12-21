@@ -1,4 +1,3 @@
-// cc tests/mp4_write_test.c -o /tmp/mp4-write-test && /tmp/mp4-write-test
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>

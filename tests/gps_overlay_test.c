@@ -1,5 +1,3 @@
-// Host test, run from the repository root with
-// cc -Icomponents/camera -Icomponents/nmea_feed/include tests/gps_overlay_test.c components/nmea_feed/nmea_helper.c -o /tmp/gps-test && /tmp/gps-test
 #include <assert.h>
 #include "nmea_helper.h"
 #include "nmea_sentences.h"
@@ -15,7 +13,7 @@ bool get_gps_data(GpsData *gps)
 
 static bool sentence(const char *input)
 {
-    char line[128];
+    char line[NMEA_LINE_SIZE];
     assert(strlen(input) < sizeof(line));
     return nmea_update(&fix, strcpy(line, input), now);
 }

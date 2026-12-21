@@ -37,7 +37,7 @@ typedef struct
     } device;
 } gps_event_t;
 
-void post_gps_event(const gps_event_t *event)
+static void post_gps_event(const gps_event_t *event)
 {
     if (xQueueSend(s_gps_events, event, 0) != pdPASS)
     {
@@ -45,7 +45,7 @@ void post_gps_event(const gps_event_t *event)
     }
 }
 
-void new_device_cb(usb_device_handle_t dev)
+static void new_device_cb(usb_device_handle_t dev)
 {
     const usb_device_desc_t *desc;
     esp_err_t err = usb_host_get_device_descriptor(dev, &desc);
@@ -65,15 +65,14 @@ void new_device_cb(usb_device_handle_t dev)
     post_gps_event(&event);
 }
 
-bool handle_rx(const uint8_t *data, size_t len, void *arg)
+static bool handle_rx(const uint8_t *data, size_t len, void *arg)
 {
     (void)arg;
-    // ESP_LOGI(TAG, "%.*s", (int)len, (const char *)data);
-    push_nmea_to_queue((char*)data, len);
+    push_nmea_to_queue((const char *)data, len);
     return true;
 }
 
-void handle_event(const cdc_acm_host_dev_event_data_t *event, void *arg)
+static void handle_event(const cdc_acm_host_dev_event_data_t *event, void *arg)
 {
     (void)arg;
 
@@ -91,9 +90,9 @@ void handle_event(const cdc_acm_host_dev_event_data_t *event, void *arg)
     }
 }
 
-esp_err_t open_usb_serial(uint16_t vid, uint16_t pid,
-                          const cdc_acm_host_device_config_t *config,
-                          cdc_acm_dev_hdl_t *dev)
+static esp_err_t open_usb_serial(uint16_t vid, uint16_t pid,
+                                 const cdc_acm_host_device_config_t *config,
+                                 cdc_acm_dev_hdl_t *dev)
 {
     switch (vid)
     {
@@ -108,7 +107,7 @@ esp_err_t open_usb_serial(uint16_t vid, uint16_t pid,
     }
 }
 
-void task_usb_host(void *pvParameters)
+static void task_usb_host(void *pvParameters)
 {
     (void)pvParameters;
 

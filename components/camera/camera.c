@@ -26,7 +26,7 @@
 
 static volatile uint32_t s_csi_error_flags;
 
-// The driver's default backup is only FRAME_SIZE bytes, which is not cache
+// The driver's default backup only holds the visible image and isn't cache
 // aligned at 1296x972. Always supply a padded buffer, even during SD stalls.
 static bool next_buffer(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t *trans, void *user_data)
 {
@@ -43,22 +43,16 @@ static bool next_buffer(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t *tran
 static bool on_trans_finished(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t *trans, void *user_data)
 {
     capture_t *capture = user_data;
+    if (trans->buffer == capture->discard) return false;
+
     BaseType_t woken = pdFALSE;
-    bool recording = atomic_load(&capture->recording);
-    if (trans->buffer == capture->discard)
-    {
-        capture->dropped++;
-    }
-    else
-    {
-        // Only divert a frame when the browser is ready for it.
-        bool sent = atomic_exchange(&capture->stream_requested, false) &&
-                    xQueueSendFromISR(capture->stream, &trans->buffer, &woken) == pdTRUE;
-        if (!sent)
-        {
-            xQueueSendFromISR(recording ? capture->frames : capture->available, &trans->buffer, &woken);
-        }
-    }
+    // Only divert a frame when the browser is ready for it.
+    if (atomic_exchange(&capture->stream_requested, false) &&
+        xQueueSendFromISR(capture->stream, &trans->buffer, &woken) == pdTRUE)
+        return woken == pdTRUE;
+
+    QueueHandle_t dest = atomic_load(&capture->recording) ? capture->frames : capture->available;
+    xQueueSendFromISR(dest, &trans->buffer, &woken);
     return woken == pdTRUE;
 }
 

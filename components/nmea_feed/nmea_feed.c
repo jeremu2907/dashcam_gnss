@@ -1,4 +1,3 @@
-#include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -6,10 +5,8 @@
 #include "esp_timer.h"
 #include "nmea_feed.h"
 #include "nmea_helper.h"
-#include "sd_card_iface/include/sd_card_iface.h"
 
 #define TAG "nmea_feed"
-#define GPS_CSV_ROW_MAX_LENGTH 256
 
 static QueueHandle_t s_sentences;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -17,16 +14,16 @@ static GpsFix s_fix;
 
 void task_parse_nmea(void *pvParameters)
 {
-    const bool save_csv = *(const bool *)pvParameters;
-    NmeaReader reader = {0};
-    s_sentences = xQueueCreate(16, sizeof(reader.line));
+    QueueHandle_t gps_log = pvParameters;
+    char line[NMEA_LINE_SIZE];
+    s_sentences = xQueueCreate(16, sizeof(line));
     ESP_ERROR_CHECK(s_sentences ? ESP_OK : ESP_ERR_NO_MEM);
 
     GpsFix fix = {0};
     bool locked = false;
-    while (xQueueReceive(s_sentences, reader.line, portMAX_DELAY))
+    while (xQueueReceive(s_sentences, line, portMAX_DELAY))
     {
-        if (!nmea_update(&fix, reader.line, esp_timer_get_time())) continue;
+        if (!nmea_update(&fix, line, esp_timer_get_time())) continue;
         // Publish only the snapshot. Parsing, logging and SD writes stay off the camera path.
         portENTER_CRITICAL(&s_lock);
         s_fix = fix;
@@ -38,12 +35,9 @@ void task_parse_nmea(void *pvParameters)
             ESP_LOGI(TAG, "GPS fix %s", valid ? "acquired" : "lost");
             locked = valid;
         }
-        if (valid && save_csv && fix.data.day)
+        if (valid && gps_log && fix.data.day && !xQueueSend(gps_log, &fix.data, 0))
         {
-            char *row = malloc(GPS_CSV_ROW_MAX_LENGTH);
-            if (!row) continue;
-            gps_data_to_string(&fix.data, row, GPS_CSV_ROW_MAX_LENGTH);
-            enqueue_gps_str_to_csv(row);
+            ESP_LOGW(TAG, "GPS log queue full");
         }
     }
     vTaskDelete(NULL);

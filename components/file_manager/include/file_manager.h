@@ -4,24 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef SD_MOUNT_PATH
 #define SD_MOUNT_PATH "/sdcard"
-#define CSV_EXTENSION ".csv"
+#endif
 #define VIDEO_EXTENSION ".mp4"
-#define RECORDING_SECONDS (3 * 60)
-#define DEFAULT_PREFIX "/yymmdd_sssss"
-#define DEFAULT_PREFIX_LEN sizeof(DEFAULT_PREFIX)
+#define GPS_STAMP_LEN 12 // YYMMDD_SSSSS
+#define GPS_LOG_NAME_SIZE sizeof("YYMMDD_SSSSS.csv")
+#define RECORDING_SECONDS 180
+#define VIDEO_PATH_SIZE sizeof(SD_MOUNT_PATH "/DC00000000_000000_00000" VIDEO_EXTENSION)
 
-#define CSV_PATH_SIZE \
-    (sizeof(SD_MOUNT_PATH) + sizeof(DEFAULT_PREFIX) + sizeof(CSV_EXTENSION) - 2)
-#define VIDEO_PATH_SIZE \
-    sizeof(SD_MOUNT_PATH "/DC00000000_000000_00000" VIDEO_EXTENSION)
-
-char* get_sd_mount_path();
-
-bool get_current_csv_file_full_path(char *path, size_t path_size);
-
-bool make_video_path(char *path, size_t path_size, uint32_t number);
-
-void set_current_file_prefix(char* prefix);
-
-void task_file_manager(void* pvParameter);
+bool make_video_path(char *path, size_t size, uint32_t number);
+// Only removes an inactive, verified dashcam CSV in the SD root.
+bool remove_gps_log(const char *name);

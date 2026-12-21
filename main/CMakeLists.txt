@@ -1,2 +1,2 @@
 idf_component_register(SRCS "main.c"
-                    INCLUDE_DIRS "..")
+                       PRIV_REQUIRES camera oled file_manager nmea_feed esp_psram esp_timer)

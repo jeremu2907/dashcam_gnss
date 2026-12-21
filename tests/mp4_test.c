@@ -1,4 +1,3 @@
-// cc -Icomponents/camera tests/mp4_test.c components/camera/mp4.c -o /tmp/mp4-test && /tmp/mp4-test
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

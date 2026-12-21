@@ -1,40 +1,27 @@
-#include <stdio.h>
-
-#include "components/info/include/info.h"
-#include "components/nmea_feed/include/nmea_feed.h"
-#include "components/nmea_feed/include/gps_data.h"
-#include "components/nmea_feed/include/usb_gps.h"
-#include "components/sd_card_iface/include/sd_card_iface.h"
-#include "components/file_manager/include/file_manager.h"
-#include "components/camera/include/camera.h"
-
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_psram.h"
+#include "esp_timer.h"
 
-#define SD_STACK_SIZE 1024 * 8
-#define NMEA_STACK_SIZE 1024 * 8 
-#define USB_GPS_STACK_SIZE 1024 * 4
-#define CAMERA_STACK_SIZE 1024 * 8
+#include "camera.h"
+#include "nmea_feed.h"
+#include "oled.h"
+#include "sd_card.h"
+#include "usb_gps.h"
 
 void app_main(void)
 {
-    get_info();
+    ESP_LOGI("main", "PSRAM %u bytes, free heap %u bytes, uptime %lld s, tick rate %u Hz",
+             esp_psram_get_size(), heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             esp_timer_get_time() / 1000000LL, CONFIG_FREERTOS_HZ);
 
-    if (xTaskCreate(task_sd_card, "sd_card", SD_STACK_SIZE, xTaskGetCurrentTaskHandle(), 1, NULL) != pdPASS)
-    {
-        ESP_LOGE("main", "Could not start SD card task");
-        return;
-    }
-    uint32_t mounted;
-    xTaskNotifyWait(0, UINT32_MAX, &mounted, portMAX_DELAY);
     static bool sd_ready;
-    sd_ready = mounted != 0;
-    xTaskCreate(task_parse_nmea, "nmea", NMEA_STACK_SIZE, &sd_ready, 1, NULL);
-    xTaskCreate(task_usb_gps, "usb_gps", USB_GPS_STACK_SIZE, NULL, 10, NULL);
-    if (sd_ready)
-    {
-        xTaskCreate(task_file_manager, "file_manager", 4096, NULL, 1, NULL);
-    }
-    xTaskCreate(task_camera, "camera", CAMERA_STACK_SIZE, &sd_ready, 4, NULL);
+    QueueHandle_t gps_log = start_sd_card();
+    sd_ready = gps_log != NULL;
+    xTaskCreate(task_parse_nmea, "nmea", 8192, gps_log, 1, NULL);
+    xTaskCreate(task_usb_gps, "usb_gps", 4096, NULL, 10, NULL);
+    xTaskCreate(task_camera, "camera", 8192, &sd_ready, 4, NULL);
+    oled_start();
 }
