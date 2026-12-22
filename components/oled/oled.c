@@ -64,8 +64,8 @@ static void task_oled(void *arg)
     const i2c_master_bus_config_t config = {
         .i2c_port = I2C_NUM_1, // The OV5647 uses controller 0.
         .clk_source = I2C_CLK_SRC_DEFAULT,
-        .sda_io_num = GPIO_NUM_47,
-        .scl_io_num = GPIO_NUM_48,
+        .sda_io_num = GPIO_NUM_48,
+        .scl_io_num = GPIO_NUM_47,
         .flags.enable_internal_pullup = true,
     };
     i2c_master_bus_handle_t bus;
