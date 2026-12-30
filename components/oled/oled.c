@@ -1,6 +1,7 @@
 #include "oled.h"
 
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -9,22 +10,36 @@
 
 #define TAG "oled"
 #define TIMEOUT_MS 100
+#define OLED_SDA GPIO_NUM_20
+#define OLED_SCL GPIO_NUM_21
 
 _Static_assert(OLED_HEIGHT == 64 || OLED_HEIGHT == 32, "Expected 128x64 or 128x32 OLED");
 
-static i2c_master_dev_handle_t connect_display(i2c_master_bus_handle_t bus)
+static i2c_master_dev_handle_t connect_display(i2c_master_bus_handle_t bus, bool report)
 {
     // Some modules print the eight-bit write addresses 0x78 and 0x7A.
     for (int addr = 0x3c; addr <= 0x3d; ++addr)
     {
-        if (i2c_master_probe(bus, addr, TIMEOUT_MS) != ESP_OK) continue;
+        esp_err_t err = i2c_master_probe(bus, addr, TIMEOUT_MS);
+        if (err != ESP_OK)
+        {
+            if (report)
+                ESP_LOGW(TAG, "Probe 0x%02x: %s, SDA%d=%d SCL%d=%d", addr, esp_err_to_name(err),
+                         OLED_SDA, gpio_get_level(OLED_SDA), OLED_SCL, gpio_get_level(OLED_SCL));
+            continue;
+        }
         const i2c_device_config_t config = {
             .dev_addr_length = I2C_ADDR_BIT_LEN_7,
             .device_address = addr,
             .scl_speed_hz = 400000,
         };
         i2c_master_dev_handle_t dev = NULL;
-        if (i2c_master_bus_add_device(bus, &config, &dev) != ESP_OK) return NULL;
+        err = i2c_master_bus_add_device(bus, &config, &dev);
+        if (err != ESP_OK)
+        {
+            if (report) ESP_LOGW(TAG, "Cannot add 0x%02x: %s", addr, esp_err_to_name(err));
+            return NULL;
+        }
 
         const uint8_t init[] = {
             0x00, 0xae,                   // Commands, display off
@@ -34,11 +49,13 @@ static i2c_master_dev_handle_t connect_display(i2c_master_bus_handle_t bus)
             0x8d, 0x14, 0x20, 0x02,       // Charge pump, page addressing
             0xa1, 0xc8, 0xa4, 0xa6,       // Orientation, normal RAM display
         };
-        if (i2c_master_transmit(dev, init, sizeof(init), TIMEOUT_MS) == ESP_OK)
+        err = i2c_master_transmit(dev, init, sizeof(init), TIMEOUT_MS);
+        if (err == ESP_OK)
         {
-            ESP_LOGI(TAG, "OLED at 0x%02x, SDA 47, SCL 48", addr);
+            ESP_LOGI(TAG, "OLED at 0x%02x, SDA %d, SCL %d", addr, OLED_SDA, OLED_SCL);
             return dev;
         }
+        if (report) ESP_LOGW(TAG, "0x%02x acknowledged but init failed: %s", addr, esp_err_to_name(err));
         i2c_master_bus_rm_device(dev);
     }
     return NULL;
@@ -64,8 +81,8 @@ static void task_oled(void *arg)
     const i2c_master_bus_config_t config = {
         .i2c_port = I2C_NUM_1, // The OV5647 uses controller 0.
         .clk_source = I2C_CLK_SRC_DEFAULT,
-        .sda_io_num = GPIO_NUM_20,
-        .scl_io_num = GPIO_NUM_21,
+        .sda_io_num = OLED_SDA,
+        .scl_io_num = OLED_SCL,
         .flags.enable_internal_pullup = true,
     };
     i2c_master_bus_handle_t bus;
@@ -76,11 +93,14 @@ static void task_oled(void *arg)
         return;
     }
 
+    unsigned attempts = 0;
     for (;;)
     {
-        i2c_master_dev_handle_t dev = connect_display(bus);
+        // Probe every three seconds, logging the first failure and then once a minute.
+        i2c_master_dev_handle_t dev = connect_display(bus, attempts++ % 20 == 0);
         if (dev)
         {
+            attempts = 0;
             screen_t previous = {0};
             bool first = true;
             while (true)
